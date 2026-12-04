@@ -1,0 +1,169 @@
+@define-color ink #ededed;
+@define-color muted #a2a2a2;
+@define-color base #101010;
+@define-color panel #151515;
+@define-color line #303030;
+
+.vialexe {
+  color: @ink;
+  background-color: @base;
+  font-family: "Adwaita Sans", "Noto Sans", sans-serif;
+  font-size: 14px;
+}
+
+.vialexe, .vialexe decoration, .vialexe headerbar {
+  border-radius: 0;
+}
+
+.vialexe headerbar {
+  min-height: 49px;
+  padding: 0 8px 0 0;
+  background: #131313;
+  border-bottom: 1px solid @line;
+  color: @ink;
+  box-shadow: none;
+}
+
+.brand { margin-left: 17px; }
+.wordmark {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 2.3px;
+}
+
+.vialexe button {
+  min-height: 31px;
+  padding: 2px 11px;
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: @ink;
+  font-weight: 600;
+}
+
+.vialexe button:hover { background: #272727; }
+.vialexe button:active { background: #383838; }
+.vialexe button:focus-visible { outline: 1px solid #b0b0b0; outline-offset: -2px; }
+.vialexe button:disabled { color: #858585; opacity: 0.58; }
+.vialexe windowcontrols button { padding: 0; min-height: 28px; min-width: 30px; }
+
+.sidebar {
+  padding: 21px 12px 15px;
+  background: #131313;
+  border-right: 1px solid @line;
+}
+
+.vialexe button.nav {
+  padding: 1px 11px;
+  min-height: 37px;
+  color: #b1b1b1;
+  font-size: 14px;
+}
+
+.vialexe button.nav.selected {
+  background: #252525;
+  color: #f3f3f3;
+  border-color: #363636;
+  border-left-color: #dedede;
+}
+
+.vialexe button.nav.selected:hover { background: #303030; }
+
+.runtime-state { border-top: 1px solid @line; padding: 16px 4px 3px; }
+.runtime-label { font-size: 13px; font-weight: 650; }
+.indicator { border: 1px solid #858585; min-width: 7px; min-height: 7px; margin-top: 5px; }
+.indicator.ready { background: #cdcdcd; border-color: #cdcdcd; }
+
+.content { padding: 32px 35px 29px; }
+.page-title { font-weight: 760; font-size: 42px; letter-spacing: -1.25px; }
+.page-description { font-size: 15px; color: #b1b1b1; }
+.muted { color: @muted; font-size: 13px; }
+.mono { font-family: "JetBrains Mono", monospace; }
+
+.hero {
+  min-height: 222px;
+  background-image: linear-gradient(to right, #191919 0%, #161616 62%, #141414 100%);
+  border: 1px solid #414141;
+}
+
+.hero.dragging {
+  border-color: #e0e0e0;
+  background-image: linear-gradient(to right, #272727 0%, #1d1d1d 100%);
+}
+
+.hero-copy { padding: 28px 10px 28px 29px; }
+.hero-title { font-size: 25px; letter-spacing: -0.45px; font-weight: 720; }
+.hero-copy .muted { font-size: 14px; }
+.hero-actions { margin-top: 12px; }
+.drop-caption { color: #a2a2a2; font-size: 12px; margin-top: 6px; }
+.hero-actions button.secondary { min-height: 38px; padding: 2px 15px; }
+.setup-card {
+  margin: 22px;
+  padding: 28px 29px 28px 35px;
+  border: 1px solid #434343;
+  background-image: linear-gradient(to right, #191919 0%, #161616 65%, #131313 100%);
+}
+.setup-card .page-title { margin-bottom: 4px; }
+.setup-card dropdown > button { border: 1px solid #474747; background: #202020; padding: 3px 12px; }
+.setup-card dropdown > button:hover { background: #2c2c2c; }
+.setup-card progressbar trough { min-height: 4px; border-radius: 0; background: #303030; }
+.setup-card progressbar progress { min-height: 4px; border-radius: 0; }
+.setup-progress-label { color: #d0d0d0; font-family: monospace; font-size: 12px; }
+.keycap {
+  padding: 4px 7px;
+  border: 1px solid #434343;
+  color: #bdbdbd;
+  font: 11px "JetBrains Mono", monospace;
+}
+
+.vialexe button.primary {
+  min-height: 38px;
+  padding: 2px 15px;
+  color: #141414;
+  background: #e8e8e8;
+  border-color: #e8e8e8;
+  font-weight: 760;
+}
+
+.vialexe button.primary:hover { background: #fff; border-color: #fff; }
+.vialexe button.primary:active { background: #c8c8c8; border-color: #c8c8c8; }
+.vialexe button.primary:focus-visible { outline-color: #181818; }
+.vialexe button.secondary, .vialexe button.profile-button {
+  background: #1d1d1d;
+  border-color: #3b3b3b;
+}
+.vialexe button.secondary:hover, .vialexe button.profile-button:hover { background: #303030; }
+.vialexe button.quiet { color: #bcbcbc; font-size: 13px; }
+
+.launch-profile {
+  min-height: 47px;
+  padding: 5px 12px 5px 15px;
+  background: @panel;
+  border: 1px solid @line;
+}
+
+.section-label {
+  color: #bfbfbf;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+}
+
+.collection { border: 1px solid @line; background: @panel; }
+.collection-row { min-height: 43px; padding: 9px 13px; }
+.collection-row + .collection-row { border-top: 1px solid @line; }
+.row-title { font-weight: 690; }
+.icon-tile { padding: 8px; border: 1px solid #363636; background: #1a1a1a; color: #c6c6c6; }
+.active-profile { color: #c5c5c5; padding: 0 10px; font-size: 13px; }
+
+.notice { background: #1c1c1c; border: 1px solid #494949; padding: 12px 12px 12px 15px; }
+.vialexe progressbar trough { background: #303030; border: 0; border-radius: 0; min-height: 4px; }
+.vialexe progressbar progress { background: #dedede; border: 0; border-radius: 0; min-height: 4px; }
+
+.dialog-body { padding: 20px; }
+.vialexe entry { border: 1px solid #555; border-radius: 0; color: @ink; background: #1c1c1c; }
+.vialexe entry:focus { outline: 1px solid #aaa; outline-offset: -1px; }
+.vialexe textview, .vialexe textview text { color: #c7c7c7; background: #181818; font-size: 12px; }

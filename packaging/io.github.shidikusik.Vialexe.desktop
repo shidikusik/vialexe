@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Vialexe
+Comment=Open Windows apps and games on Linux
+Comment[ru]=Запуск приложений и игр Windows в Linux
+Exec=vialexe %f
+Icon=io.github.shidikusik.Vialexe
+Terminal=false
+Categories=Utility;
+MimeType=application/vnd.microsoft.portable-executable;application/x-ms-dos-executable;application/x-msi;
+StartupNotify=true
