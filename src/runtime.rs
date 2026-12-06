@@ -260,11 +260,26 @@ impl Runtime {
             .create_new(true)
             .mode(0o600)
             .open(log)?;
+        let mut command = self.runner(kind, prefix, parent)?;
+        if extension(path) == "msi" {
+            command.args(["msiexec.exe", "/i"]);
+        }
+        command.arg(path).stderr(output.try_clone()?).stdout(output);
+        Ok(command.spawn()?)
+    }
+
+    pub fn configure_window(&self, kind: Kind, prefix: &Path) -> Result<std::process::ExitStatus> {
+        fs::create_dir_all(prefix)?;
+        let status = self.runner(kind, prefix, prefix)?.arg("winecfg").status()?;
+        Ok(status)
+    }
+
+    fn runner(&self, kind: Kind, prefix: &Path, directory: &Path) -> Result<Command> {
         let mut command = match kind {
             Kind::App => Command::new(self.wine()),
             Kind::Game => {
-                let directory = self.root.join("proton");
-                fs::create_dir_all(&directory)?;
+                let proton = self.root.join("proton");
+                fs::create_dir_all(&proton)?;
                 let mut umu = Command::new("python3");
                 umu.arg(self.umu())
                     .envs([
@@ -272,14 +287,11 @@ impl Runtime {
                         ("PROTONPATH", "GE-Proton"),
                         ("PROTON_VERB", "waitforexitandrun"),
                     ])
-                    .env("UMU_FOLDERS_PATH", directory)
-                    .env("STEAM_COMPAT_LIBRARY_PATHS", parent);
+                    .env("UMU_FOLDERS_PATH", proton)
+                    .env("STEAM_COMPAT_LIBRARY_PATHS", directory);
                 umu
             }
         };
-        if extension(path) == "msi" {
-            command.args(["msiexec.exe", "/i"]);
-        }
         for variable in [
             "WINEARCH",
             "WINELOADER",
@@ -293,13 +305,10 @@ impl Runtime {
             command.env_remove(variable);
         }
         command
-            .arg(path)
-            .current_dir(parent)
+            .current_dir(directory)
             .env("WINEPREFIX", prefix)
-            .stdin(Stdio::null())
-            .stderr(output.try_clone()?)
-            .stdout(output);
-        Ok(command.spawn()?)
+            .stdin(Stdio::null());
+        Ok(command)
     }
 
     pub fn settle_wine(&self, prefix: &Path) {

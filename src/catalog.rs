@@ -47,9 +47,27 @@ pub struct Entry {
     pub name: String,
     pub source: PathBuf,
     pub executable: Option<PathBuf>,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_name: Option<String>,
 }
 
 impl Entry {
+    pub fn display_name(&self) -> &str {
+        self.custom_name.as_deref().unwrap_or(&self.name)
+    }
+
+    pub fn matches_search(&self, query: &str) -> bool {
+        query.is_empty()
+            || self.display_name().to_lowercase().contains(query)
+            || self.source.to_string_lossy().to_lowercase().contains(query)
+            || self
+                .executable
+                .as_ref()
+                .is_some_and(|path| path.to_string_lossy().to_lowercase().contains(query))
+    }
+
     pub fn new(kind: Kind, source: PathBuf, installer: bool) -> Self {
         Self {
             id: Uuid::new_v4(),
@@ -61,6 +79,8 @@ impl Entry {
                 .into_owned(),
             executable: (!installer).then(|| source.clone()),
             source,
+            favorite: false,
+            custom_name: None,
         }
     }
 }
@@ -80,6 +100,25 @@ pub struct State {
     pub setup_complete: bool,
     pub entries: Vec<Entry>,
     pub history: Vec<Launch>,
+    pub appearance: Appearance,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub violet: bool,
+    pub accent: Option<String>,
+    pub animations: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            violet: false,
+            accent: None,
+            animations: true,
+        }
+    }
 }
 
 pub struct Catalog {
@@ -175,4 +214,35 @@ pub fn installer_hint(file: &Path) -> bool {
         || stem
             .split(|c: char| !c.is_alphanumeric())
             .any(|word| matches!(word, "installer" | "setup"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_entries_can_be_searched_and_saved_with_preferences() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        fs::write(
+            temp.path().join("catalog.json"),
+            r#"{"entries":[{"id":"1895b531-7759-47bf-b457-c43b9005c89a","kind":"app","name":"Setup","source":"/Downloads/setup.exe","executable":"/prefix/Program.exe"}]}"#,
+        )?;
+        let mut catalog = Catalog::open(temp.path().to_owned());
+        let entry = &catalog.state.entries[0];
+        assert_eq!(entry.display_name(), "Setup");
+        assert!(!entry.favorite);
+        assert!(entry.matches_search("program.exe"));
+
+        catalog.update(|state| {
+            let entry = &mut state.entries[0];
+            entry.favorite = true;
+            entry.custom_name = Some("Моя программа".to_owned());
+        })?;
+        let reopened = Catalog::open(temp.path().to_owned());
+        let entry = &reopened.state.entries[0];
+        assert_eq!(entry.display_name(), "Моя программа");
+        assert!(entry.matches_search("моя"));
+        assert!(entry.favorite);
+        Ok(())
+    }
 }

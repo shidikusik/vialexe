@@ -167,3 +167,19 @@
 .vialexe entry { border: 1px solid #555; border-radius: 0; color: @ink; background: #1c1c1c; }
 .vialexe entry:focus { outline: 1px solid #aaa; outline-offset: -1px; }
 .vialexe textview, .vialexe textview text { color: #c7c7c7; background: #181818; font-size: 12px; }
+
+.vialexe button.favorite { color: #ffda89; font-size: 17px; }
+.vialexe .library-filters button { background: #232323; border-color: @line; }
+.vialexe .library-filters button:hover { background: #303030; }
+.vialexe .library-filters button:checked { border-color: #a2a2a2; background: #343434; }
+.vialexe searchentry {
+  min-height: 33px;
+  padding: 0 9px;
+  color: @ink;
+  background: @panel;
+  border: 1px solid @line;
+}
+.vialexe searchentry:focus-within { border-color: #b0b0b0; }
+.vialexe.motion button, .vialexe.motion .hero {
+  transition: background-color 150ms ease-out, border-color 160ms ease-out, color 130ms ease-out;
+}

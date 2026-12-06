@@ -1,8 +1,11 @@
-use crate::catalog::{extension, installer_hint};
+use crate::{
+    catalog::{extension, installer_hint},
+    pe::Image,
+};
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::Read,
     path::{Path, PathBuf},
 };
 use walkdir::WalkDir;
@@ -12,6 +15,7 @@ pub struct Candidate {
     pub path: PathBuf,
     pub name: String,
     pub linked: bool,
+    pub image: Image,
 }
 
 pub fn scan(drive: &Path) -> Vec<Candidate> {
@@ -39,7 +43,13 @@ pub fn scan(drive: &Path) -> Vec<Candidate> {
             .to_string_lossy()
             .to_lowercase();
         match extension(&path).as_str() {
-            "exe" if valid_candidate(&path, &name) => {
+            "exe" if !noise(&name) && !installer_hint(&path) => {
+                let Ok(image) = Image::read(&path) else {
+                    continue;
+                };
+                if !image.desktop() {
+                    continue;
+                }
                 let key = path
                     .strip_prefix(drive)
                     .unwrap()
@@ -52,6 +62,7 @@ pub fn scan(drive: &Path) -> Vec<Candidate> {
                         name: display_name(&path),
                         path,
                         linked: false,
+                        image,
                     },
                 );
             }
@@ -59,11 +70,12 @@ pub fn scan(drive: &Path) -> Vec<Candidate> {
             _ => (),
         }
     }
+    links.sort();
     for link in links {
         let Some(target) = shortcut_target(&link) else {
             continue;
         };
-        if let Some(candidate) = programs.get_mut(&target) {
+        if let Some(candidate) = programs.get_mut(&target).filter(|item| !item.linked) {
             candidate.linked = true;
             candidate.name = display_name(&link);
         }
@@ -72,6 +84,7 @@ pub fn scan(drive: &Path) -> Vec<Candidate> {
     found.sort_by(|a, b| {
         b.linked
             .cmp(&a.linked)
+            .then_with(|| b.image.graphical().cmp(&a.image.graphical()))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.path.cmp(&b.path))
     });
@@ -121,26 +134,6 @@ fn noise(name: &str) -> bool {
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))
-}
-
-fn valid_candidate(path: &Path, name: &str) -> bool {
-    if noise(name) || installer_hint(path) {
-        return false;
-    }
-    (|| -> std::io::Result<bool> {
-        let mut file = File::open(path)?;
-        let mut header = [0_u8; 64];
-        file.read_exact(&mut header)?;
-        if header[0..2] != *b"MZ" {
-            return Ok(false);
-        }
-        let pe = u32::from_le_bytes(header[60..64].try_into().unwrap());
-        file.seek(SeekFrom::Start(u64::from(pe)))?;
-        let mut signature = [0_u8; 4];
-        file.read_exact(&mut signature)?;
-        Ok(signature == *b"PE\0\0")
-    })()
-    .unwrap_or(false)
 }
 
 // MS-SHLLINK 2.3. A local LinkInfo target can contain an ANSI or UTF-16 path.

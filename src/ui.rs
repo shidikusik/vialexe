@@ -1,4 +1,4 @@
-use crate::graphics;
+use crate::{appearance, graphics};
 use gtk::{gdk, gio, glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},
@@ -17,8 +17,11 @@ use std::{
 };
 use uuid::Uuid;
 use vialexe::{
-    catalog::{Catalog, Entry, Kind, Language, Launch, extension, installer_hint, xdg_path},
+    catalog::{
+        Appearance, Catalog, Entry, Kind, Language, Launch, extension, installer_hint, xdg_path,
+    },
     discovery::{self, Candidate},
+    pe::Image,
     runtime::Runtime,
 };
 
@@ -32,6 +35,7 @@ struct Setup {
     progress: gtk::ProgressBar,
     start: gtk::Button,
     cancel: gtk::Button,
+    artwork: graphics::Artwork,
 }
 
 struct Workspace {
@@ -43,10 +47,14 @@ struct Workspace {
     detail: gtk::Label,
     notice_actions: gtk::Box,
     library: gtk::Box,
+    library_search: gtk::SearchEntry,
+    library_kind: gtk::DropDown,
+    library_favorites: gtk::ToggleButton,
     history: gtk::Box,
     recent: gtk::Box,
     add_app: gtk::Button,
     add_game: gtk::Button,
+    artwork: graphics::Artwork,
 }
 
 #[derive(Clone)]
@@ -80,6 +88,8 @@ pub struct Ui {
     last: Cell<Option<Uuid>>,
     choosing: Cell<bool>,
     closed: Cell<bool>,
+    motion: Cell<bool>,
+    appearance_css: gtk::CssProvider,
 }
 
 impl Ui {
@@ -100,6 +110,12 @@ impl Ui {
         window.add_css_class("vialexe");
         window.set_titlebar(Some(&header()));
         let setup = Setup::new();
+        let appearance_css = gtk::CssProvider::new();
+        gtk::style_context_add_provider_for_display(
+            &gtk::prelude::WidgetExt::display(&window),
+            &appearance_css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+        );
         screen.add_named(&setup.page, Some("setup"));
         let ui = Rc::new(Self {
             window,
@@ -118,11 +134,22 @@ impl Ui {
             last: Cell::new(None),
             choosing: Cell::new(false),
             closed: Cell::new(false),
+            motion: Cell::new(false),
+            appearance_css,
         });
         ui.setup
             .language
             .set_selected(u32::from(ui.language.get() == Language::En));
         ui.refresh_setup();
+        ui.apply_appearance();
+        if let Some(settings) = gtk::Settings::default() {
+            let weak = Rc::downgrade(&ui);
+            settings.connect_gtk_enable_animations_notify(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.apply_appearance();
+                }
+            });
+        }
         ui.bind(&ui.setup.start, |ui| ui.prepare(Kind::App));
         ui.bind(&ui.setup.cancel, |ui| {
             if let Some(cancel) = ui.preparing.borrow().as_ref() {
@@ -163,6 +190,18 @@ impl Ui {
         });
         ui.window.add_action(&open);
         app.set_accels_for_action("win.open", &["<Control>o"]);
+        let search = gio::SimpleAction::new("search", None);
+        let weak = Rc::downgrade(&ui);
+        search.connect_activate(move |_, _| {
+            if let Some(ui) = weak.upgrade() {
+                ui.switch("library");
+                if let Some(main) = ui.main.borrow().as_ref() {
+                    main.library_search.grab_focus();
+                }
+            }
+        });
+        ui.window.add_action(&search);
+        app.set_accels_for_action("win.search", &["<Control>f"]);
         if ui.catalog.borrow().state.setup_complete && ui.runtime.ready(Kind::App) {
             ui.show_workspace();
         }
@@ -222,6 +261,7 @@ impl Ui {
         let workspace = Workspace::new(self);
         self.screen.add_named(&workspace._root, Some("workspace"));
         self.main.replace(Some(workspace));
+        self.apply_appearance();
         self.screen.set_visible_child_name("workspace");
         self.switch("launch");
         self.refresh_lists();
@@ -296,14 +336,7 @@ impl Ui {
                             .unwrap_or_default()
                             .to_string_lossy()
                             .into_owned();
-                        ui.save_candidate(
-                            entry.id,
-                            Candidate {
-                                path,
-                                name,
-                                linked: false,
-                            },
-                        );
+                        ui.save_candidate(entry.id, path, name);
                     }
                     None => ui.open_file(file.path(), kind),
                 },
@@ -349,7 +382,7 @@ impl Ui {
         if self.launched.borrow().contains(&request.entry.id) {
             self.notice(
                 self.t("Уже запущено", "Already running"),
-                &request.entry.name,
+                request.entry.display_name(),
             );
             return;
         }
@@ -606,7 +639,7 @@ impl Ui {
         } else {
             self.t("Открываем через Wine", "Opening with Wine")
         };
-        self.notice(&entry.name, engine_note);
+        self.notice(entry.display_name(), engine_note);
         self.notice_button(self.t("Журнал", "Log"), move |ui| {
             ui.show_log(event.id)
         });
@@ -722,7 +755,7 @@ impl Ui {
     ) {
         let current = self.last.get() == Some(id);
         if let Some(candidate) = discovery::automatic(&installed) {
-            self.save_candidate(entry.id, candidate);
+            self.save_candidate(entry.id, candidate.path, candidate.name);
         } else if !installed.is_empty() {
             self.candidates(entry.clone(), installed);
         } else if current && !matches!(code, 0 | 105 | 194) {
@@ -753,7 +786,10 @@ impl Ui {
                     ),
                 );
             } else {
-                self.notice(self.t("Запуск завершён", "Launch finished"), &entry.name);
+                self.notice(
+                    self.t("Запуск завершён", "Launch finished"),
+                    entry.display_name(),
+                );
             }
         }
         self.refresh_lists();
@@ -786,12 +822,17 @@ impl Ui {
             let row = item_row(
                 "application-x-executable-symbolic",
                 &candidate.name,
-                &candidate.path.to_string_lossy(),
+                &format!(
+                    "{} · {}",
+                    self.image_detail(candidate.image),
+                    candidate.path.display()
+                ),
             );
+            row.set_tooltip_text(Some(&candidate.path.to_string_lossy()));
             let select = press(self.t("Выбрать", "Choose"), "secondary", None);
             let target = dialog.downgrade();
             self.bind(&select, move |ui| {
-                ui.save_candidate(entry.id, candidate.clone());
+                ui.save_candidate(entry.id, candidate.path.clone(), candidate.name.clone());
                 if let Some(dialog) = target.upgrade() {
                     dialog.close();
                 }
@@ -817,11 +858,11 @@ impl Ui {
         dialog.present();
     }
 
-    fn save_candidate(self: &Rc<Self>, id: Uuid, candidate: Candidate) {
+    fn save_candidate(self: &Rc<Self>, id: Uuid, path: PathBuf, name: String) {
         let result = self.catalog.borrow_mut().update(|state| {
             if let Some(entry) = state.entries.iter_mut().find(|entry| entry.id == id) {
-                entry.executable = Some(candidate.path);
-                entry.name = candidate.name.clone();
+                entry.executable = Some(path);
+                entry.name = name.clone();
             }
         });
         if let Err(error) = result {
@@ -840,30 +881,370 @@ impl Ui {
                 "Программа добавлена в библиотеку",
                 "Program saved to your library",
             ),
-            &candidate.name,
+            &name,
         );
         self.refresh_lists();
     }
 
-    fn refresh_lists(self: &Rc<Self>) {
+    fn update_entry(self: &Rc<Self>, id: Uuid, change: impl FnOnce(&mut Entry)) {
+        let result = self.catalog.borrow_mut().update(|state| {
+            if let Some(entry) = state.entries.iter_mut().find(|entry| entry.id == id) {
+                change(entry);
+            }
+        });
+        match result {
+            Ok(()) => self.refresh_library(),
+            Err(error) => self.notice(
+                self.t("Не удалось сохранить изменения", "Could not save changes"),
+                &error.to_string(),
+            ),
+        }
+    }
+
+    fn entry_settings(self: &Rc<Self>, id: Uuid) {
+        let Some(entry) = self
+            .catalog
+            .borrow()
+            .state
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let (dialog, body) = self.dialog(self.t("Настройки записи", "Entry settings"), 510, 235);
+        let name = gtk::Entry::builder()
+            .text(entry.display_name())
+            .placeholder_text(self.t("Название", "Name"))
+            .activates_default(true)
+            .build();
+        let save = press(self.t("Сохранить", "Save"), "primary", None);
+        dialog.set_default_widget(Some(&save));
+        let weak_dialog = dialog.downgrade();
+        let input = name.clone();
+        self.bind(&save, move |ui| {
+            let new_name = input.text();
+            let trimmed = new_name.trim();
+            if trimmed.is_empty() {
+                input.grab_focus();
+                return;
+            }
+            ui.update_entry(id, |entry| {
+                entry.custom_name = (trimmed != entry.name).then(|| trimmed.to_owned());
+            });
+            if let Some(dialog) = weak_dialog.upgrade() {
+                dialog.close();
+            }
+        });
+        body.append(&caption(self.t("Название", "Name"), "row-title", false));
+        body.append(&name);
+        body.append(&save);
+        let file = entry.executable.as_ref().unwrap_or(&entry.source);
+        let file_info = if extension(file) == "msi" {
+            self.t("Установщик MSI", "MSI installer").to_owned()
+        } else {
+            Image::read(file)
+                .map(|image| self.image_detail(image))
+                .unwrap_or_else(|_| {
+                    self.t("Заголовок EXE недоступен", "EXE header unavailable")
+                        .to_owned()
+                })
+        };
+        body.append(&caption(&file_info, "row-title", true));
+        let path_label = caption(&file.to_string_lossy(), "muted", true);
+        path_label.set_selectable(true);
+        body.append(&path_label);
+        let theme = press(
+            self.t("Тема окна Windows…", "Windows window theme…"),
+            "secondary",
+            Some("preferences-desktop-theme-symbolic"),
+        );
+        theme.set_sensitive(!self.launched.borrow().contains(&id));
+        let target = dialog.downgrade();
+        self.bind(&theme, move |ui| {
+            if let Some(dialog) = target.upgrade() {
+                dialog.close();
+            }
+            ui.window_theme(entry.clone());
+        });
+        body.append(&theme);
+        dialog.present();
+        name.grab_focus();
+    }
+
+    fn appearance_settings(self: &Rc<Self>) {
+        let current = self.catalog.borrow().state.appearance.clone();
+        let (dialog, body) =
+            self.dialog(self.t("Оформление Vialexe", "Vialexe appearance"), 440, 250);
+        let theme = gtk::DropDown::from_strings(&[
+            self.t("Фирменная", "Signature"),
+            self.t("Фиолетовая", "Violet"),
+        ]);
+        theme.set_selected(u32::from(current.violet));
+        let custom = gtk::CheckButton::with_label(self.t("Свой акцент", "Custom accent"));
+        custom.set_active(current.accent.is_some());
+        let picker = appearance::color_picker(current.accent.as_deref().unwrap_or("#c7b7ff"));
+        custom
+            .bind_property("active", &picker, "sensitive")
+            .sync_create()
+            .build();
+        let accent = row(12);
+        accent.append(&custom);
+        accent.append(&picker);
+        let animations = gtk::CheckButton::with_label(self.t("Анимации", "Animations"));
+        animations.set_active(current.animations);
+        let save = press(self.t("Применить", "Apply"), "primary", None);
+        body.append(&caption(
+            self.t("Тема лаунчера", "Launcher theme"),
+            "row-title",
+            false,
+        ));
+        body.append(&theme);
+        body.append(&accent);
+        body.append(&animations);
+        body.append(&save);
+        let target = dialog.downgrade();
+        self.bind(&save, move |ui| {
+            let result = ui.catalog.borrow_mut().update(|state| {
+                state.appearance = Appearance {
+                    violet: theme.selected() == 1,
+                    accent: custom
+                        .is_active()
+                        .then(|| appearance::color_string(picker.rgba())),
+                    animations: animations.is_active(),
+                };
+            });
+            if let Some(dialog) = target.upgrade() {
+                dialog.close();
+            }
+            match result {
+                Ok(()) => ui.apply_appearance(),
+                Err(error) => ui.notice(
+                    ui.t(
+                        "Не удалось сохранить оформление",
+                        "Could not save appearance",
+                    ),
+                    &error.to_string(),
+                ),
+            }
+        });
+        dialog.present();
+    }
+
+    fn apply_appearance(&self) {
+        let current = self.catalog.borrow().state.appearance.clone();
+        self.appearance_css
+            .load_from_data(&appearance::stylesheet(&current));
+        let motion = current.animations
+            && gtk::Settings::default().is_none_or(|settings| settings.is_gtk_enable_animations());
+        self.motion.set(motion);
+        self.setup.artwork.set_motion(motion);
+        if motion {
+            self.window.add_css_class("motion");
+        } else {
+            self.window.remove_css_class("motion");
+        }
+        self.screen
+            .set_transition_duration(if motion { 220 } else { 0 });
+        if let Some(main) = self.main.borrow().as_ref() {
+            main.artwork.set_motion(motion);
+            main.pages
+                .set_transition_duration(if motion { 190 } else { 0 });
+        }
+    }
+
+    fn window_theme(self: &Rc<Self>, entry: Entry) {
+        let (dialog, body) = self.dialog(
+            self.t("Тема окна Windows", "Windows window theme"),
+            525,
+            240,
+        );
+        let choices = gtk::DropDown::from_strings(&[
+            self.t(
+                "Выбрать в Wine Configuration",
+                "Choose in Wine Configuration",
+            ),
+            self.t("Графит", "Graphite"),
+            self.t("Индиго", "Indigo"),
+            self.t("Морская волна", "Teal"),
+            self.t("Янтарь", "Amber"),
+            self.t("Свой цвет", "Custom color"),
+        ]);
+        let picker = appearance::color_picker("#7954a4");
+        picker.set_visible(false);
+        let weak = picker.downgrade();
+        choices.connect_selected_notify(move |choices| {
+            if let Some(picker) = weak.upgrade() {
+                picker.set_visible(choices.selected() == 5);
+            }
+        });
+        body.append(&caption(
+            self.t("Палитры меняют заголовок классического окна Wine. В Wine Configuration также можно установить свой .msstyles.",
+                "Palettes change a classic Wine window title bar. Wine Configuration also supports custom .msstyles."),
+            "muted", true));
+        body.append(&choices);
+        body.append(&picker);
+        let open = press(
+            self.t("Открыть настройки", "Open configuration"),
+            "primary",
+            None,
+        );
+        let error_label = caption("", "muted", true);
+        error_label.set_visible(false);
+        body.append(&open);
+        body.append(&error_label);
+        let target = dialog.downgrade();
+        self.bind(&open, move |ui| {
+            let color = match choices.selected() {
+                1 => gdk::RGBA::parse("#292b32").ok(),
+                2 => gdk::RGBA::parse("#493584").ok(),
+                3 => gdk::RGBA::parse("#166b68").ok(),
+                4 => gdk::RGBA::parse("#d09528").ok(),
+                5 => Some(picker.rgba()),
+                _ => None,
+            };
+            if let Some(color) = color {
+                let prefix = ui.catalog.borrow().prefix(&entry);
+                let path = prefix.join("Vialexe.theme");
+                let result = appearance::write_window_palette(&path, color);
+                if let Err(error) = result {
+                    error_label.set_text(&error.to_string());
+                    error_label.set_visible(true);
+                    return;
+                }
+                ui.window
+                    .clipboard()
+                    .set_text(&appearance::clipboard_path(&path));
+            }
+            ui.configure_window(&entry, color.is_some());
+            if let Some(dialog) = target.upgrade() {
+                dialog.close();
+            }
+        });
+        dialog.present();
+    }
+
+    fn image_detail(&self, image: Image) -> String {
+        let subsystem = match image.subsystem {
+            2 => self.t("Графическое приложение", "Graphical application"),
+            3 => self.t("Консольное приложение", "Console application"),
+            _ => self.t("Другая подсистема", "Other subsystem"),
+        };
+        format!("{} · {subsystem}", image.architecture())
+    }
+
+    fn configure_window(self: &Rc<Self>, entry: &Entry, generated: bool) {
+        if self.launched.borrow().contains(&entry.id) || self.preparing.borrow().is_some() {
+            self.notice(
+                self.t(
+                    "Дождитесь завершения текущей операции",
+                    "Wait for the current operation",
+                ),
+                "",
+            );
+            return;
+        }
+        let id = entry.id;
+        let kind = entry.kind;
+        let prefix = self.catalog.borrow().prefix(entry);
+        let runtime = self.runtime.clone();
+        let (sender, receiver) = mpsc::channel();
+        self.launched.borrow_mut().insert(id);
+        self.refresh_lists();
+        self.notice(
+            self.t("Настройка темы окна Windows", "Windows window theme"),
+            if generated {
+                self.t(
+                    "Путь к палитре скопирован. Откройте Desktop Integration → (Без темы) → Установить тему, вставьте путь и нажмите «Применить».",
+                    "Palette path copied. Open Desktop Integration → (No Theme) → Install theme, paste the path, and click Apply.",
+                )
+            } else {
+                self.t(
+                    "В Wine Configuration откройте Desktop Integration. Выберите тему или установите свой файл .msstyles.",
+                    "In Wine Configuration, open Desktop Integration. Choose a theme or install an .msstyles file.",
+                )
+            },
+        );
+        thread::spawn(move || {
+            let result = (|| -> anyhow::Result<()> {
+                if !runtime.ready(kind) {
+                    runtime.prepare(kind, &AtomicBool::new(false), |_, _| {})?;
+                }
+                let status = runtime.configure_window(kind, &prefix)?;
+                anyhow::ensure!(status.success(), "winecfg: {status}");
+                Ok(())
+            })();
+            let _ = sender.send(result);
+        });
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(150), move || {
+            let Some(ui) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let result = match receiver.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!("winecfg")),
+            };
+            ui.launched.borrow_mut().remove(&id);
+            if let Err(error) = result {
+                ui.notice(
+                    ui.t(
+                        "Не удалось открыть настройки темы",
+                        "Could not open theme settings",
+                    ),
+                    &format!("{error:#}"),
+                );
+            }
+            ui.refresh_lists();
+            if !ui.window.is_visible() && ui.launched.borrow().is_empty() {
+                ui.window.close();
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    fn refresh_library(self: &Rc<Self>) {
         let current = self.main.borrow();
         let Some(main) = current.as_ref() else {
             return;
         };
-        for list in [&main.library, &main.history, &main.recent] {
-            clear(list);
-        }
+        clear(&main.library);
         let catalog = self.catalog.borrow();
-        if catalog.state.entries.is_empty() {
-            main.library.append(&empty(
-                "view-grid-symbolic",
+        let query = main.library_search.text().trim().to_lowercase();
+        let kind = match main.library_kind.selected() {
+            1 => Some(Kind::App),
+            2 => Some(Kind::Game),
+            _ => None,
+        };
+        let mut entries: Vec<_> = catalog
+            .state
+            .entries
+            .iter()
+            .rev()
+            .filter(|entry| {
+                kind.is_none_or(|kind| entry.kind == kind)
+                    && (!main.library_favorites.is_active() || entry.favorite)
+                    && entry.matches_search(&query)
+            })
+            .collect();
+        entries.sort_by_key(|entry| !entry.favorite);
+        if entries.is_empty() {
+            let message = if catalog.state.entries.is_empty() {
                 self.t(
                     "Добавленные программы и игры появятся здесь.",
                     "Your apps and games appear here.",
-                ),
-            ));
+                )
+            } else {
+                self.t(
+                    "Ничего не найдено. Измените поиск или фильтры.",
+                    "No matches. Change your search or filters.",
+                )
+            };
+            main.library.append(&empty("view-grid-symbolic", message));
         }
-        for entry in catalog.state.entries.iter().rev() {
+        for entry in entries {
             let detail = format!(
                 "{} · {}",
                 self.t(
@@ -886,11 +1267,13 @@ impl Ui {
                 } else {
                     "application-x-executable-symbolic"
                 },
-                &entry.name,
+                entry.display_name(),
                 &detail,
             );
             let action = if self.launched.borrow().contains(&entry.id) {
-                press(self.t("Выполняется", "Running"), "quiet", None)
+                let running = press(self.t("Выполняется", "Running"), "quiet", None);
+                running.set_sensitive(false);
+                running
             } else if let Some(file) = entry.executable.as_ref().filter(|path| path.is_file()) {
                 let launch = press(
                     self.t("Запустить", "Launch"),
@@ -914,9 +1297,42 @@ impl Ui {
                 self.bind(&browse, move |ui| ui.find_or_choose(entry.clone()));
                 browse
             };
+            let id = entry.id;
+            let favorite = press(
+                if entry.favorite { "★" } else { "☆" },
+                if entry.favorite { "favorite" } else { "quiet" },
+                None,
+            );
+            favorite.set_tooltip_text(Some(if entry.favorite {
+                self.t("Убрать из избранного", "Remove from favorites")
+            } else {
+                self.t("Добавить в избранное", "Add to favorites")
+            }));
+            self.bind(&favorite, move |ui| {
+                ui.update_entry(id, |entry| {
+                    entry.favorite = !entry.favorite;
+                })
+            });
+            let edit = press("", "quiet", Some("emblem-system-symbolic"));
+            edit.set_tooltip_text(Some(self.t("Настройки записи", "Entry settings")));
+            self.bind(&edit, move |ui| ui.entry_settings(id));
+            row.append(&favorite);
+            row.append(&edit);
             row.append(&action);
             main.library.append(&row);
         }
+    }
+
+    fn refresh_lists(self: &Rc<Self>) {
+        self.refresh_library();
+        let current = self.main.borrow();
+        let Some(main) = current.as_ref() else {
+            return;
+        };
+        for list in [&main.history, &main.recent] {
+            clear(list);
+        }
+        let catalog = self.catalog.borrow();
         if catalog.state.history.is_empty() {
             for list in [&main.history, &main.recent] {
                 list.append(&empty(
@@ -961,6 +1377,14 @@ impl Ui {
                 let id = record.id;
                 self.bind(&log, move |ui| ui.show_log(id));
                 let play = press(self.t("Открыть снова", "Run again"), "secondary", None);
+                let exists = record.file.is_file();
+                let available = exists && !self.launched.borrow().contains(&entry.id);
+                play.set_sensitive(available);
+                if !exists {
+                    play.set_tooltip_text(Some(
+                        self.t("Файл больше недоступен", "File is unavailable"),
+                    ));
+                }
                 let request = Request {
                     entry: entry.clone(),
                     file: record.file.clone(),
@@ -1005,6 +1429,9 @@ impl Ui {
             .default_height(height)
             .build();
         dialog.add_css_class("vialexe");
+        if self.motion.get() {
+            dialog.add_css_class("motion");
+        }
         dialog.set_titlebar(Some(&gtk::HeaderBar::new()));
         let body = column(12);
         body.add_css_class("dialog-body");
@@ -1042,9 +1469,26 @@ impl Ui {
         } else {
             &log
         });
+        let copy = press(
+            self.t("Копировать журнал", "Copy log"),
+            "secondary",
+            Some("edit-copy-symbolic"),
+        );
+        copy.set_sensitive(!log.is_empty());
+        copy.connect_clicked(move |button| button.clipboard().set_text(&log));
         scroll.set_child(Some(&view));
         body.append(&scroll);
+        body.append(&copy);
         dialog.present();
+    }
+}
+
+impl Drop for Ui {
+    fn drop(&mut self) {
+        gtk::style_context_remove_provider_for_display(
+            &gtk::prelude::WidgetExt::display(&self.window),
+            &self.appearance_css,
+        );
     }
 }
 
@@ -1081,7 +1525,8 @@ impl Setup {
             copy.append(widget);
         }
         page.append(&copy);
-        page.append(&graphics::area(true));
+        let artwork = graphics::Artwork::new(true);
+        page.append(&artwork.view);
         Self {
             page,
             title,
@@ -1092,6 +1537,7 @@ impl Setup {
             progress,
             start,
             cancel,
+            artwork,
         }
     }
 }
@@ -1124,6 +1570,12 @@ impl Workspace {
         let spacer = column(0);
         spacer.set_vexpand(true);
         sidebar.append(&spacer);
+        let appearance = nav(
+            ui.t("Оформление", "Appearance"),
+            "preferences-desktop-theme-symbolic",
+        );
+        ui.bind(&appearance, |ui| ui.appearance_settings());
+        sidebar.append(&appearance);
         let runtime = column(4);
         runtime.add_css_class("runtime-state");
         runtime.append(&caption("Wine · Proton", "runtime-label", false));
@@ -1140,7 +1592,7 @@ impl Workspace {
 
         let pages = gtk::Stack::builder()
             .vhomogeneous(false)
-            .transition_type(gtk::StackTransitionType::Crossfade)
+            .transition_type(gtk::StackTransitionType::SlideLeftRight)
             .transition_duration(160)
             .build();
         let scroller = gtk::ScrolledWindow::builder()
@@ -1219,7 +1671,8 @@ impl Workspace {
             true,
         ));
         hero.append(&copy);
-        hero.append(&graphics::area(false));
+        let artwork = graphics::Artwork::new(false);
+        hero.append(&artwork.view);
         let drag = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
         let weak_hero = hero.downgrade();
         drag.connect_enter(move |_, _, _| {
@@ -1272,6 +1725,41 @@ impl Workspace {
                 "Open your installed apps and games here.",
             ),
         );
+        let library_search = gtk::SearchEntry::builder()
+            .placeholder_text(ui.t("Поиск по названию или файлу", "Search by name or file"))
+            .hexpand(true)
+            .build();
+        let library_kind = gtk::DropDown::from_strings(&[
+            ui.t("Все", "All"),
+            ui.t("Приложения", "Apps"),
+            ui.t("Игры", "Games"),
+        ]);
+        let library_favorites = gtk::ToggleButton::with_label(ui.t("Избранное", "Favorites"));
+        library_favorites.add_css_class("secondary");
+        let filters = row(8);
+        filters.add_css_class("library-filters");
+        filters.append(&library_search);
+        filters.append(&library_kind);
+        filters.append(&library_favorites);
+        let weak = Rc::downgrade(ui);
+        library_search.connect_search_changed(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.refresh_library();
+            }
+        });
+        let weak = Rc::downgrade(ui);
+        library_kind.connect_selected_notify(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.refresh_library();
+            }
+        });
+        let weak = Rc::downgrade(ui);
+        library_favorites.connect_toggled(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.refresh_library();
+            }
+        });
+        library_page.append(&filters);
         library_page.append(&library);
         pages.add_named(&library_page, Some("library"));
         let history = collection();
@@ -1293,10 +1781,14 @@ impl Workspace {
             detail,
             notice_actions,
             library,
+            library_search,
+            library_kind,
+            library_favorites,
             history,
             recent,
             add_app,
             add_game,
+            artwork,
         }
     }
 }

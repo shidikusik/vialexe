@@ -1,5 +1,9 @@
 use gtk::{DrawingArea, cairo::Context, glib, prelude::*};
-use std::{cell::Cell, f64::consts::TAU, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    f64::consts::TAU,
+    rc::Rc,
+};
 
 pub fn mark(context: &Context, width: f64, height: f64) {
     let scale = width.min(height) / 32.0;
@@ -34,38 +38,62 @@ pub fn mark(context: &Context, width: f64, height: f64) {
     line(context, &[(17.5, 22.), (20., 22.)]);
 }
 
-pub fn area(animated: bool) -> DrawingArea {
-    let area = DrawingArea::builder()
-        .content_width(if animated { 265 } else { 120 })
-        .content_height(if animated { 300 } else { 218 })
-        .hexpand(true)
-        .build();
-    let phase = Rc::new(Cell::new(0.0_f64));
-    let drawing_phase = phase.clone();
-    area.set_draw_func(move |_, context, w, h| {
-        draw(
-            context,
-            f64::from(w),
-            f64::from(h),
-            drawing_phase.get(),
-            animated,
-        )
-    });
-    if animated
-        && gtk::Settings::default()
-            .is_none_or(|settings| settings.property::<bool>("gtk-enable-animations"))
-    {
-        let first_frame = Cell::new(None);
-        area.add_tick_callback(move |view, clock| {
-            let now = clock.frame_time();
-            let start = first_frame.get().unwrap_or(now);
-            first_frame.set(Some(start));
-            phase.set((now - start) as f64 / 1_000_000.0);
-            view.queue_draw();
-            glib::ControlFlow::Continue
+pub struct Artwork {
+    pub view: DrawingArea,
+    phase: Rc<Cell<f64>>,
+    tick: RefCell<Option<gtk::TickCallbackId>>,
+}
+
+impl Artwork {
+    pub fn new(setup: bool) -> Self {
+        let view = DrawingArea::builder()
+            .content_width(if setup { 265 } else { 120 })
+            .content_height(if setup { 300 } else { 218 })
+            .hexpand(true)
+            .build();
+        let phase = Rc::new(Cell::new(0.0_f64));
+        let drawing_phase = phase.clone();
+        view.set_draw_func(move |_, context, w, h| {
+            let time = drawing_phase.get();
+            draw(
+                context,
+                f64::from(w),
+                f64::from(h),
+                time,
+                setup && time > 0.0,
+            );
         });
+        Self {
+            view,
+            phase,
+            tick: RefCell::new(None),
+        }
     }
-    area
+
+    pub fn set_motion(&self, enabled: bool) {
+        let mut tick = self.tick.borrow_mut();
+        if enabled && tick.is_none() {
+            let phase = self.phase.clone();
+            let first_frame = Cell::new(None);
+            let last_draw = Cell::new(0);
+            *tick = Some(self.view.add_tick_callback(move |view, clock| {
+                let now = clock.frame_time();
+                if !view.is_mapped() || now - last_draw.get() < 32_000 {
+                    return glib::ControlFlow::Continue;
+                }
+                last_draw.set(now);
+                let start = first_frame.get().unwrap_or(now);
+                first_frame.set(Some(start));
+                phase.set((now - start) as f64 / 1_000_000.0);
+                view.queue_draw();
+                glib::ControlFlow::Continue
+            }));
+        } else if !enabled && let Some(callback) = tick.take() {
+            callback.remove();
+            self.phase.set(0.0);
+            self.view.queue_draw();
+        }
+    }
 }
 
 fn draw(context: &Context, width: f64, height: f64, time: f64, animated: bool) {

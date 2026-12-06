@@ -1,3 +1,4 @@
+mod appearance;
 mod graphics;
 mod ui;
 
