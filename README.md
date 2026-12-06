@@ -13,7 +13,7 @@
 2. Откройте скачанный пакет в менеджере приложений или установите его из терминала.
 
 ```sh
-flatpak install --user ./Vialexe-0.1.0-x86_64.flatpak
+flatpak install --user ./Vialexe-2.0.0-x86_64.flatpak
 flatpak run io.github.shidikusik.Vialexe
 ```
 
@@ -54,7 +54,7 @@ flatpak run io.github.shidikusik.Vialexe
 
 ```sh
 cargo build --release --locked
-sh packaging/build-flatpak.sh target/release/vialexe Vialexe-0.1.0-x86_64.flatpak
+sh packaging/build-flatpak.sh target/release/vialexe Vialexe-2.0.0-x86_64.flatpak
 ```
 
 Нативный интерфейс написан на Rust и GTK 4. Wine загружается с проверкой SHA‑256. [Wine](https://github.com/Kron4ek/Wine-Builds/releases/tag/11.0) · [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) · [GE-Proton](https://github.com/GloriousEggroll/proton-ge-custom)
